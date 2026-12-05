@@ -4,9 +4,8 @@ import { Toaster } from "@/components/ui/sonner";
 import { TopBar } from "@/components/sotuv/TopBar";
 import { BottomBar } from "@/components/sotuv/BottomBar";
 import { Button } from "@/components/ui/button";
-import { Receipt, Banknote, History, Landmark } from "lucide-react";
+import { Receipt, History, Landmark } from "lucide-react";
 import { KunlikSotuv } from "@/components/kassa/KunlikSotuv";
-import { KassadanPulChiqarish } from "@/components/kassa/KassadanPulChiqarish";
 import { KassaTarixi } from "@/components/kassa/KassaTarixi";
 import { Kassalar } from "@/components/kassa/Kassalar";
 
@@ -19,7 +18,6 @@ export const Route = createFileRoute("/kassa")({
 
 const TABS = [
   { id: "kunlik", label: "Kunlik sotuv", icon: Receipt },
-  { id: "chiqim", label: "Kassadan pul chiqarish", icon: Banknote },
   { id: "tarix", label: "Kassa tarixi", icon: History },
   { id: "kassalar", label: "Kassalar", icon: Landmark },
 ] as const;
@@ -54,7 +52,6 @@ function KassaPage() {
 
         <section className="responsive-card flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-card shadow-sm">
           {tab === "kunlik" && <KunlikSotuv />}
-          {tab === "chiqim" && <KassadanPulChiqarish />}
           {tab === "tarix" && <KassaTarixi />}
           {tab === "kassalar" && <Kassalar />}
         </section>

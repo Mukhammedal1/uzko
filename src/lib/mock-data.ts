@@ -193,11 +193,19 @@ export type PaymentBreakdownRow = {
 
 export type Receipt = {
   id: string; // chek raqami
-  date: string; // ISO datetime
+  date: string; // ISO datetime — chek yopilgan (to'lov qabul qilingan) vaqt
+  /** To'lovni qabul qilgan kassir. Sotuvchidan farqli bo'lishi mumkin (pastga qarang). */
   cashier: string;
   /** Savdoni yakunlagan xodim (kod orqali tasdiqlangan) — sotuv hisobotlari uchun. */
   employeeId?: string;
   employeeName?: string;
+  /** Tovarni ro'yxatga qo'shgan sotuvchi. Berilmasa — `cashier` bilan bir xil deb olinadi. */
+  sellerName?: string;
+  /** "kutilmoqda" — sotuvchi chekni saqlagan, kassir hali to'lovni qabul qilmagan.
+   * Maydon berilmasa — chek allaqachon yopiq (eski yozuvlar bilan moslik uchun). */
+  status?: "yopiq" | "kutilmoqda";
+  /** Chek dastlab (kutilmoqda holatda) yaratilgan vaqt. */
+  createdAt?: string;
   /** Pul kirimi qaysi qo'shimcha kassaga tegishli ekani — smena yopishda shu kassa bo'yicha hisoblanadi. */
   kassaId?: string;
   customerType: "oddiy" | "nasiya";
@@ -287,6 +295,16 @@ export type Kassa = {
   defaultLeftover?: number;
   /** Kassir yopish paytida shu summani o'zi o'zgartira olsinmi — standart holatda yo'q (admin ruxsat bersa yoqiladi). */
   allowSelfLeftover?: boolean;
+  /** Shu kassaga to'liq javobgar qilib biriktirilgan sotuvchi/xodim (ixtiyoriy). Berilsa — shu
+   * xodimning qurilmasi avtomatik shu kassaga ulanadi (chek oqimi shu kassaga yoziladi). */
+  assignedEmployeeId?: string;
+  /** Smena ish vaqti oralig'i ("HH:MM"), faqat eslatma/nazorat uchun — majburiy emas. */
+  shiftStart?: string;
+  shiftEnd?: string;
+  /** Shu kassadan harajat (chiqim) qilish mumkinmi — standart holatda ruxsat berilgan. */
+  canWithdraw?: boolean;
+  /** Kuniga shu kassadan ruxsat etilgan maksimal chiqim summasi (so'mda). 0/undefined = cheksiz. */
+  maxWithdrawPerDay?: number;
 };
 
 export type KassaTransaction = {
@@ -338,10 +356,143 @@ export function kassaBalance(kassaId: string): number {
   );
 }
 
+/** Shu kassadan bugun (berilgan sana kuni) qilingan jami chiqim/harajat — so'm ekvivalentida.
+ * `canWithdraw`/`maxWithdrawPerDay` limitini tekshirish uchun ishlatiladi. */
+export function kassaWithdrawnToday(kassaId: string, nowIso: string = new Date().toISOString()) {
+  const now = new Date(nowIso);
+  const dayStart = new Date(now);
+  dayStart.setHours(0, 0, 0, 0);
+  return MOCK_WITHDRAWALS.filter(
+    (w) => w.kassaId === kassaId && new Date(w.date) >= dayStart && new Date(w.date) <= now,
+  ).reduce(
+    (sum, w) =>
+      sum +
+      w.cash +
+      w.cardAmount +
+      w.currencies.reduce((cs, c) => cs + c.amount * (MOCK_RATES[c.code] ?? 1), 0),
+    0,
+  );
+}
+
 /** Qurilmaga biriktirilgan kassa yo'q/bo'lmasa — birinchi qo'shimcha kassaga tushadi. */
 export function resolveKassaId(deviceKassaId: string | undefined): string | undefined {
   if (deviceKassaId && MOCK_KASSALAR.some((k) => k.id === deviceKassaId)) return deviceKassaId;
   return MOCK_KASSALAR.find((k) => k.kind === "qoshimcha")?.id;
+}
+
+// ─── Smena (shift) — ochiq smena davomidagi naqd/karta/o'tkazma nazorati ───
+//
+// Sotuvchi tovarni ro'yxatga qo'shib to'lovni o'zi qabul qilishi mumkin, yoki
+// chekni "kutilmoqda" holatda saqlab qo'yishi mumkin — shunda kassir pending
+// ro'yxatdan tanlab to'lovni keyin qabul qiladi (Receipt.sellerName ≠
+// Receipt.cashier). Bu tanlov har bir sotuv uchun alohida qilinadi.
+
+/** Bitta to'lov turi (naqd yoki karta) uchun tekshiruv natijasi — "Tekshirish"
+ * tugmasi bosilganda saqlanadi. O'tkazma uchun bu yo'q — u avtomatik tasdiqlangan. */
+export type ShiftPaymentCheck = {
+  expected: number; // tizim bo'yicha (so'mda)
+  actual: number; // kassir qo'lda sanagan/terminal slipidan kiritgan (so'mda)
+  diff: number; // actual - expected
+  /** Naqd uchun valyutalar bo'yicha (USD va h.k.) alohida-alohida hisob — faqat "cash" uchun to'ldiriladi. */
+  currencies?: { code: Currency; expected: number; actual: number; diff: number }[];
+  checkedAt: string;
+};
+
+export type Shift = {
+  id: string;
+  kassaId: string;
+  /** Smenani ochgan/yopadigan kassir. */
+  cashier: string;
+  status: "ochiq" | "yopiq";
+  openedAt: string;
+  closedAt?: string;
+  cash?: ShiftPaymentCheck;
+  card?: ShiftPaymentCheck;
+  /** O'tkazma (bank + Click/Payme) — tekshiruvsiz, API orqali avtomatik tasdiqlangan. */
+  transferTotal?: number;
+  cashNote?: string;
+  cardNote?: string;
+};
+
+/** Smena ochiq vaqtida qo'lda kiritilgan naqd kirim/chiqim (inkassatsiya). */
+export type ShiftCashMovement = {
+  id: string;
+  shiftId: string;
+  kassaId: string;
+  date: string;
+  type: "kirim" | "chiqim";
+  amount: number;
+  currency: Currency;
+  reason: string;
+  by: string;
+};
+
+export const MOCK_SHIFTS: Shift[] = [
+  {
+    id: "SH-0001",
+    kassaId: "kassa-1",
+    cashier: "Sardor",
+    status: "yopiq",
+    openedAt: new Date("2026-05-06T09:00:00").toISOString(),
+    closedAt: new Date("2026-05-06T21:10:00").toISOString(),
+    cash: {
+      expected: 1_820_000,
+      actual: 1_820_000,
+      diff: 0,
+      checkedAt: new Date("2026-05-06T21:05:00").toISOString(),
+    },
+    card: {
+      expected: 940_000,
+      actual: 940_000,
+      diff: 0,
+      checkedAt: new Date("2026-05-06T21:06:00").toISOString(),
+    },
+    transferTotal: 310_000,
+  },
+];
+
+export const MOCK_SHIFT_CASH_MOVEMENTS: ShiftCashMovement[] = [];
+
+/** Cheklar ro'yxatidan kassa hisoboti (naqd/karta/valyuta taqsimoti) yig'adi —
+ * umumiy "Kunlik sotuv" sahifasida ham, smenani yakunlash oynasida ham xuddi
+ * shu hisoblash ishlatiladi. */
+export function buildDashboard(receipts: Receipt[]) {
+  const cardsByType: Record<string, number> = {};
+  const currenciesByCode: Record<string, number> = {};
+  const currencySomByCode: Record<string, number> = {};
+  const acc = receipts.reduce(
+    (acc, receipt) => {
+      acc.total += receipt.total;
+      const payment = receipt.paymentBreakdown;
+      if (payment) {
+        acc.cash += payment.cash;
+        acc.card += payment.card;
+        acc.transfer += payment.transfer ?? 0;
+        acc.wallet += payment.wallet ?? 0;
+        acc.currency += payment.currencyInSom;
+        for (const row of payment.rows ?? []) {
+          if (row.cardType === "Humo") acc.humo += row.amountSom;
+          else if (row.cardType === "Uzcard") acc.uzcard += row.amountSom;
+          if (row.cardType) {
+            cardsByType[row.cardType] = (cardsByType[row.cardType] ?? 0) + row.amountSom;
+          }
+          if (row.currency) {
+            currenciesByCode[row.currency] =
+              (currenciesByCode[row.currency] ?? 0) + (row.currencyAmount ?? 0);
+            currencySomByCode[row.currency] =
+              (currencySomByCode[row.currency] ?? 0) + row.amountSom;
+          }
+        }
+      } else if (receipt.customerType === "nasiya") {
+        acc.cash += receipt.paidAmount ?? 0;
+      } else {
+        acc.cash += receipt.total;
+      }
+      return acc;
+    },
+    { total: 0, cash: 0, card: 0, transfer: 0, wallet: 0, currency: 0, humo: 0, uzcard: 0 },
+  );
+  return { ...acc, cardsByType, currenciesByCode, currencySomByCode };
 }
 
 export type CashWithdrawal = {

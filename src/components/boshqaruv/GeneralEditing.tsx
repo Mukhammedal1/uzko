@@ -1,10 +1,11 @@
 import * as React from "react";
 import { Button } from "@/components/ui/button";
-import { Box, Tag, Tags, QrCode, Ruler } from "lucide-react";
+import { Box, Tag, Tags, QrCode, Ruler, Wallet } from "lucide-react";
 import { useApp } from "@/lib/app-context";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { SpravochnikTable, type SpravochnikField } from "./SpravochnikTable";
+import { KassaManagement } from "./KassaManagement";
 
 const TABS = [
   { id: "warehouses", label: "Omborlar", icon: Box },
@@ -12,9 +13,11 @@ const TABS = [
   { id: "expenseCategories", label: "Xarajatlar", icon: Tag },
   { id: "shelfLocations", label: "Polka raqami", icon: QrCode },
   { id: "units", label: "Birliklar", icon: Ruler },
+  { id: "kassalar", label: "Kassalar", icon: Wallet },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
+type SpravochnikTabId = Exclude<TabId, "kassalar">;
 
 function makeId(prefix: string) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -27,7 +30,7 @@ export function GeneralEditing() {
   const withDedupeCheck = (list: { name: string }[], name: string) =>
     list.some((item) => item.name.trim().toLowerCase() === name.trim().toLowerCase());
 
-  const fields: Record<TabId, SpravochnikField[]> = {
+  const fields: Record<SpravochnikTabId, SpravochnikField[]> = {
     warehouses: [
       { key: "name", label: "Nomi", type: "text", placeholder: "Masalan: Qurilish ombori" },
     ],
@@ -54,6 +57,7 @@ export function GeneralEditing() {
   };
 
   const handleAdd = (values: Record<string, string>) => {
+    if (tab === "kassalar") return;
     const name = (values.name ?? "").trim();
     if (!name) return;
     if (withDedupeCheck(settings[tab], name)) {
@@ -66,6 +70,7 @@ export function GeneralEditing() {
   };
 
   const handleUpdate = (id: string, values: Record<string, string>) => {
+    if (tab === "kassalar") return;
     const name = (values.name ?? "").trim();
     if (!name) return;
     const next = settings[tab].map((item) =>
@@ -76,6 +81,7 @@ export function GeneralEditing() {
   };
 
   const handleDelete = (id: string) => {
+    if (tab === "kassalar") return;
     const next = settings[tab].filter((item) => item.id !== id);
     updateSettings({ [tab]: next } as Partial<typeof settings>);
     toast.success("O'chirildi");
@@ -108,13 +114,17 @@ export function GeneralEditing() {
         })}
       </div>
 
-      <SpravochnikTable
-        fields={fields[tab]}
-        rows={settings[tab]}
-        onAdd={handleAdd}
-        onUpdate={handleUpdate}
-        onDelete={handleDelete}
-      />
+      {tab === "kassalar" ? (
+        <KassaManagement />
+      ) : (
+        <SpravochnikTable
+          fields={fields[tab]}
+          rows={settings[tab]}
+          onAdd={handleAdd}
+          onUpdate={handleUpdate}
+          onDelete={handleDelete}
+        />
+      )}
     </div>
   );
 }

@@ -12,25 +12,19 @@ import {
   MOCK_RECEIPTS,
   MOCK_CASH_CLOSES,
   MOCK_WITHDRAWALS,
-  MOCK_DEBT_PAYMENTS,
-  MOCK_ONE_TIME_ITEMS,
   MOCK_RECEIPT_EDIT_HISTORY,
   formatSom,
   type Receipt,
   type CashClose,
   type CashWithdrawal,
-  type DebtPayment,
-  type OneTimeItemHistory,
   type EditedReceiptHistory,
 } from "@/lib/mock-data";
 import {
   Banknote,
-  HandCoins,
   Lock,
   Receipt as ReceiptIcon,
   ChevronRight,
   Filter,
-  PackagePlus,
   Pencil,
 } from "lucide-react";
 import { PeriodFilter, type PeriodFilterValue } from "@/components/shared/PeriodFilter";
@@ -38,8 +32,6 @@ import { PeriodFilter, type PeriodFilterValue } from "@/components/shared/Period
 const TABS = [
   { id: "yopish", label: "Kassa yopish" },
   { id: "chiqim", label: "Pul chiqarish" },
-  { id: "qarz", label: "Qarz so'ndirish" },
-  { id: "bir_martalik", label: "Bir martalik tovarlar" },
   { id: "tahrirlangan", label: "Tahrirlangan cheklar" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
@@ -48,9 +40,7 @@ type Period = PeriodFilterValue;
 type PickedItem =
   | { kind: "sotuv"; data: Receipt }
   | { kind: "yopish"; data: CashClose }
-  | { kind: "chiqim"; data: CashWithdrawal }
-  | { kind: "qarz"; data: DebtPayment }
-  | { kind: "bir_martalik"; data: OneTimeItemHistory };
+  | { kind: "chiqim"; data: CashWithdrawal };
 
 const now = new Date("2026-05-07T12:00:00");
 
@@ -153,16 +143,6 @@ export function KassaTarixi() {
     [period, from, to],
   );
 
-  const filteredDebtPayments = React.useMemo(
-    () => MOCK_DEBT_PAYMENTS.filter((r) => inDateRange(r.date, period, from, to)),
-    [period, from, to],
-  );
-
-  const filteredOneTimeItems = React.useMemo(
-    () => MOCK_ONE_TIME_ITEMS.filter((r) => inDateRange(r.date, period, from, to)),
-    [period, from, to],
-  );
-
   const filteredEditedReceipts = React.useMemo(
     () => MOCK_RECEIPT_EDIT_HISTORY.filter((r) => inDateRange(r.date, period, from, to)),
     [period, from, to],
@@ -171,17 +151,8 @@ export function KassaTarixi() {
   const total = React.useMemo(() => {
     if (tab === "yopish") return filteredCloses.reduce((s, r) => s + closeTotal(r), 0);
     if (tab === "chiqim") return filteredWithdrawals.reduce((s, r) => s + withdrawalTotal(r), 0);
-    if (tab === "qarz") return filteredDebtPayments.reduce((s, r) => s + r.amount, 0);
-    if (tab === "tahrirlangan") return filteredEditedReceipts.length;
-    return filteredOneTimeItems.reduce((s, r) => s + r.total, 0);
-  }, [
-    tab,
-    filteredCloses,
-    filteredWithdrawals,
-    filteredDebtPayments,
-    filteredOneTimeItems,
-    filteredEditedReceipts,
-  ]);
+    return filteredEditedReceipts.length;
+  }, [tab, filteredCloses, filteredWithdrawals, filteredEditedReceipts]);
 
   return (
     <div className="flex h-full flex-col">
@@ -240,18 +211,6 @@ export function KassaTarixi() {
             onPick={(r) => setPicked({ kind: "chiqim", data: r })}
           />
         )}
-        {tab === "qarz" && (
-          <QarzList
-            rows={filteredDebtPayments}
-            onPick={(r) => setPicked({ kind: "qarz", data: r })}
-          />
-        )}
-        {tab === "bir_martalik" && (
-          <OneTimeList
-            rows={filteredOneTimeItems}
-            onPick={(r) => setPicked({ kind: "bir_martalik", data: r })}
-          />
-        )}
         {tab === "tahrirlangan" && <EditedReceiptsList rows={filteredEditedReceipts} />}
       </div>
 
@@ -261,70 +220,7 @@ export function KassaTarixi() {
       {picked?.kind === "chiqim" && (
         <WithdrawalDetailDialog record={picked.data} onClose={() => setPicked(null)} />
       )}
-      {picked?.kind === "qarz" && (
-        <DebtPaymentDetailDialog record={picked.data} onClose={() => setPicked(null)} />
-      )}
-      {picked?.kind === "bir_martalik" && (
-        <OneTimeDetailDialog record={picked.data} onClose={() => setPicked(null)} />
-      )}
     </div>
-  );
-}
-
-function OneTimeDetailDialog({
-  record,
-  onClose,
-}: {
-  record: OneTimeItemHistory;
-  onClose: () => void;
-}) {
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <PackagePlus className="h-5 w-5 text-primary" />
-            Bir martalik tovar — {record.receiptId}
-          </DialogTitle>
-        </DialogHeader>
-        <div className="space-y-3">
-          <InfoGrid>
-            <Info label="Chek" value={record.receiptId} />
-            <Info label="Sotuvchi" value={record.cashier} />
-            <Info label="Sana" value={new Date(record.date).toLocaleString("uz-UZ")} />
-            <Info label="Jami" value={formatSom(record.total)} accent />
-          </InfoGrid>
-
-          <DetailBlock title="Tovarlar">
-            {record.items.map((item, index) => (
-              <div key={`${item.name}-${index}`} className="px-3 py-2 text-sm">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="font-semibold">{item.name}</div>
-                    <div className="text-xs text-muted-foreground">
-                      {item.qty} {item.unit} × {formatSom(item.price)}
-                    </div>
-                    {item.note && (
-                      <div className="mt-1 text-xs text-muted-foreground">Izoh: {item.note}</div>
-                    )}
-                  </div>
-                  <div className="shrink-0 font-semibold tabular-nums">
-                    {formatSom(item.price * item.qty)}
-                  </div>
-                </div>
-              </div>
-            ))}
-          </DetailBlock>
-
-          <NoteBlock>Bu yozuv faqat ko'rish uchun. Edit yoki delete huquqi berilmagan.</NoteBlock>
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            Yopish
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 
@@ -417,57 +313,6 @@ function WithdrawalDetailDialog({
                   value={formatSom(currency.amount)}
                 />
               ))}
-            </DetailBlock>
-          )}
-
-          {record.note && <NoteBlock>{record.note}</NoteBlock>}
-        </div>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            Yopish
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function DebtPaymentDetailDialog({
-  record,
-  onClose,
-}: {
-  record: DebtPayment;
-  onClose: () => void;
-}) {
-  const methodLabel =
-    record.method === "naqd"
-      ? "Naqd"
-      : record.method === "karta"
-        ? `Karta${record.cardType ? ` (${record.cardType})` : ""}`
-        : `Valyuta${record.currencyCode ? ` (${record.currencyCode})` : ""}`;
-
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-md">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <HandCoins className="h-5 w-5 text-primary" />
-            Qarz so'ndirish — {record.id}
-          </DialogTitle>
-        </DialogHeader>
-        <div className="space-y-3">
-          <InfoGrid>
-            <Info label="Kassir" value={record.cashier} />
-            <Info label="Sana" value={new Date(record.date).toLocaleString("uz-UZ")} />
-            <Info label="Mijoz" value={record.customerName} />
-            <Info label="Mijoz ID" value={record.customerId} />
-            <Info label="To'lov turi" value={methodLabel} />
-            <Info label="Summa" value={formatSom(record.amount)} accent />
-          </InfoGrid>
-
-          {record.objectName && (
-            <DetailBlock title="Obyekt">
-              <AmountRow label={record.objectName} value={record.objectId || "-"} />
             </DetailBlock>
           )}
 
@@ -821,50 +666,6 @@ function ChiqimList({
   );
 }
 
-function QarzList({ rows, onPick }: { rows: DebtPayment[]; onPick: (r: DebtPayment) => void }) {
-  return (
-    <table className="w-full text-sm">
-      <thead className="bg-muted/50">
-        <tr>
-          <Th>ID</Th>
-          <Th>Kim</Th>
-          <Th>Mijoz</Th>
-          <Th>Summa</Th>
-          <Th>Kategoriya</Th>
-          <Th>Sana</Th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.length === 0 && (
-          <tr>
-            <td colSpan={6} className="p-6 text-center text-muted-foreground">
-              Bu filter bo'yicha ma'lumot yo'q
-            </td>
-          </tr>
-        )}
-        {rows.map((r) => (
-          <tr
-            key={r.id}
-            className="cursor-pointer border-b hover:bg-muted/40"
-            onClick={() => onPick(r)}
-          >
-            <td className="px-3 py-1.5 font-mono text-xs">{r.id}</td>
-            <td className="px-3 py-1.5">{r.cashier}</td>
-            <td className="px-3 py-1.5">{r.customerName}</td>
-            <td className="px-3 py-1.5 font-semibold tabular-nums">{formatSom(r.amount)}</td>
-            <td className="px-3 py-1.5 text-xs">
-              <Badge variant="outline">{r.method === "naqd" ? "Naqd" : "Karta"}</Badge>
-            </td>
-            <td className="px-3 py-1.5 text-xs text-muted-foreground">
-              {new Date(r.date).toLocaleString("uz-UZ")}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
 function EditedReceiptsList({ rows }: { rows: EditedReceiptHistory[] }) {
   return (
     <table className="w-full text-sm">
@@ -915,63 +716,6 @@ function EditedReceiptsList({ rows }: { rows: EditedReceiptHistory[] }) {
               <Badge variant="secondary" className="text-[10px]">
                 {r.editedBy}
               </Badge>
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-function OneTimeList({
-  rows,
-  onPick,
-}: {
-  rows: OneTimeItemHistory[];
-  onPick: (r: OneTimeItemHistory) => void;
-}) {
-  return (
-    <table className="w-full text-sm">
-      <thead className="bg-muted/50">
-        <tr>
-          <Th>ID</Th>
-          <Th>Chek</Th>
-          <Th>Sotuvchi</Th>
-          <Th>Tovar</Th>
-          <Th>Summa</Th>
-          <Th>Sana</Th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.length === 0 && (
-          <tr>
-            <td colSpan={7} className="p-6 text-center text-muted-foreground">
-              Bu filter bo'yicha ma'lumot yo'q
-            </td>
-          </tr>
-        )}
-        {rows.map((r) => (
-          <tr
-            key={r.id}
-            className="cursor-pointer border-b hover:bg-muted/40"
-            onClick={() => onPick(r)}
-          >
-            <td className="px-3 py-1.5 font-mono text-xs">{r.id}</td>
-            <td className="px-3 py-1.5 font-mono text-xs">{r.receiptId}</td>
-            <td className="px-3 py-1.5">{r.cashier}</td>
-            <td className="px-3 py-1.5">
-              <div className="max-w-[320px] truncate font-medium">
-                {r.items.map((item) => item.name).join(", ")}
-              </div>
-              <div className="text-xs text-muted-foreground">{r.items.length} pozitsiya</div>
-            </td>
-            <td className="px-3 py-1.5 font-semibold tabular-nums">{formatSom(r.total)}</td>
-            <td className="px-3 py-1.5 text-xs text-muted-foreground">
-              {new Date(r.date).toLocaleString("uz-UZ")}
-            </td>
-            <td className="px-3 py-1.5 text-muted-foreground">
-              <ChevronRight className="h-4 w-4" />
             </td>
           </tr>
         ))}

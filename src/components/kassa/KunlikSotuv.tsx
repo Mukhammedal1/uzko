@@ -21,7 +21,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -32,7 +31,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   Search,
-  CalendarDays,
+  Filter,
   Pencil,
   Printer,
   Trash2,
@@ -41,11 +40,13 @@ import {
   Wifi,
   Eye,
   EyeOff,
-  Lock,
-  AlertTriangle,
-  Send,
   ChevronDown,
   Check,
+  CalendarDays,
+  Receipt as ReceiptIcon,
+  HandCoins,
+  CircleMinus,
+  X,
 } from "lucide-react";
 import {
   DropdownMenu,
@@ -59,18 +60,15 @@ import type { ReceiptPrintFormat } from "@/lib/app-context";
 import {
   MOCK_RECEIPTS,
   MOCK_RECEIPT_EDIT_HISTORY,
-  MOCK_CASH_CLOSES,
-  MOCK_KASSALAR,
-  MOCK_KASSA_TRANSACTIONS,
-  MOCK_WITHDRAWALS,
+  MOCK_EMPLOYEES,
   formatSom,
-  resolveKassaId,
+  buildDashboard,
   type Receipt,
-  type CashClose,
 } from "@/lib/mock-data";
 import type { DateRange } from "react-day-picker";
 import { toast } from "sonner";
 import { NasiyaSavdolar } from "@/components/kassa/NasiyaSavdolar";
+import { KassadanPulChiqarish } from "@/components/kassa/KassadanPulChiqarish";
 import { PeriodFilter, type PeriodFilterValue } from "@/components/shared/PeriodFilter";
 import { useApp } from "@/lib/app-context";
 import {
@@ -79,56 +77,42 @@ import {
   onlineOrdersSummary,
   type OnlineOrderPeriod,
 } from "@/lib/online-sales";
+import { ShiftControls, PendingReceiptsPanel } from "@/components/kassa/ShiftManagement";
 
-function fmtDate(d: Date) {
-  return d.toLocaleDateString("uz-UZ", { day: "2-digit", month: "short" });
-}
-function isSameDay(a: Date, b: Date) {
-  return a.toDateString() === b.toDateString();
+type DatePeriod = "bugun" | "hafta" | "oy" | "custom";
+
+const DATE_PERIOD_OPTIONS: { value: DatePeriod; label: string }[] = [
+  { value: "bugun", label: "Bugun" },
+  { value: "hafta", label: "Oxirgi 7 kun" },
+  { value: "oy", label: "Oxirgi 30 kun" },
+  { value: "custom", label: "Istalgan davr" },
+];
+
+/** Demo ma'lumotlari 2026-05-07 sanasiga biriktirilgan, lekin haqiqiy vaqtda
+ * yaratilgan yangi savdolar ham ko'rinishi kerak — shu uchun ikki "bugun"
+ * atrofida (joriy sana va demo-sana) deraza hisoblanadi va birlashtiriladi. */
+function isWithinRecentDays(d: Date, days: number) {
+  const dayMs = 86_400_000;
+  const anchors = [new Date(), new Date("2026-05-07")];
+  return anchors.some((anchor) => {
+    const end = new Date(
+      anchor.getFullYear(),
+      anchor.getMonth(),
+      anchor.getDate(),
+      23,
+      59,
+      59,
+      999,
+    );
+    const start = new Date(end.getTime() - (days - 1) * dayMs);
+    start.setHours(0, 0, 0, 0);
+    return d >= start && d <= end;
+  });
 }
 
 /** Cheklar ro'yxatidan kassa hisoboti (naqd/karta/valyuta taqsimoti) yig'adi —
  * umumiy "Kunlik sotuv" sahifasida ham, kassa-xususiy "Smenani yakunlash"
  * oynasida ham xuddi shu hisoblash ishlatiladi. */
-function buildDashboard(receipts: Receipt[]) {
-  const cardsByType: Record<string, number> = {};
-  const currenciesByCode: Record<string, number> = {};
-  const currencySomByCode: Record<string, number> = {};
-  const acc = receipts.reduce(
-    (acc, receipt) => {
-      acc.total += receipt.total;
-      const payment = receipt.paymentBreakdown;
-      if (payment) {
-        acc.cash += payment.cash;
-        acc.card += payment.card;
-        acc.transfer += payment.transfer ?? 0;
-        acc.wallet += payment.wallet ?? 0;
-        acc.currency += payment.currencyInSom;
-        for (const row of payment.rows ?? []) {
-          if (row.cardType === "Humo") acc.humo += row.amountSom;
-          else if (row.cardType === "Uzcard") acc.uzcard += row.amountSom;
-          if (row.cardType) {
-            cardsByType[row.cardType] = (cardsByType[row.cardType] ?? 0) + row.amountSom;
-          }
-          if (row.currency) {
-            currenciesByCode[row.currency] =
-              (currenciesByCode[row.currency] ?? 0) + (row.currencyAmount ?? 0);
-            currencySomByCode[row.currency] =
-              (currencySomByCode[row.currency] ?? 0) + row.amountSom;
-          }
-        }
-      } else if (receipt.customerType === "nasiya") {
-        acc.cash += receipt.paidAmount ?? 0;
-      } else {
-        acc.cash += receipt.total;
-      }
-      return acc;
-    },
-    { total: 0, cash: 0, card: 0, transfer: 0, wallet: 0, currency: 0, humo: 0, uzcard: 0 },
-  );
-  return { ...acc, cardsByType, currenciesByCode, currencySomByCode };
-}
-
 function matchesReceiptQuery(r: Receipt, rawQuery: string) {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return true;
@@ -148,27 +132,32 @@ export function KunlikSotuv() {
   const { settings, updateSettings } = useApp();
   const [query, setQuery] = React.useState("");
   const [range, setRange] = React.useState<DateRange | undefined>();
+  const [datePeriod, setDatePeriod] = React.useState<DatePeriod>("bugun");
   const [, force] = React.useState(0);
   const [editing, setEditing] = React.useState<Receipt | null>(null);
   const [deleting, setDeleting] = React.useState<Receipt | null>(null);
-  const [showNasiya, setShowNasiya] = React.useState(false);
-  const [showOnlineHistory, setShowOnlineHistory] = React.useState(false);
+  const [viewMode, setViewMode] = React.useState<"oddiy" | "nasiya" | "online">("oddiy");
   const [showAmounts, setShowAmounts] = React.useState(true);
-  const [showCloseShift, setShowCloseShift] = React.useState(false);
+  const [showWithdraw, setShowWithdraw] = React.useState(false);
 
   // Faqat sana (yoki davr) bo'yicha — chek qidiruvi bunga ta'sir qilmasin,
   // shu tufayli yuqoridagi umumiy hisobot faqat sana o'zgarganda o'zgaradi.
   const dateFiltered = React.useMemo(() => {
     return MOCK_RECEIPTS.filter((r) => {
+      if (r.customerType === "nasiya") return false;
+      if (r.status === "kutilmoqda") return false;
       const d = new Date(r.date);
-      if (range?.from && range?.to) {
-        return d >= range.from && d <= new Date(range.to.getTime() + 86_400_000 - 1);
+      if (datePeriod === "custom") {
+        if (range?.from && range?.to) {
+          return d >= range.from && d <= new Date(range.to.getTime() + 86_400_000 - 1);
+        }
+        return isWithinRecentDays(d, 1);
       }
-      // default: bugun — demo ma'lumotlari 2026-05-07 sanasiga biriktirilgan, lekin
-      // yangi (haqiqiy vaqtda yaratilgan) savdolar ham "bugun"ga kirishi kerak.
-      return isSameDay(d, new Date("2026-05-07")) || isSameDay(d, new Date());
+      if (datePeriod === "hafta") return isWithinRecentDays(d, 7);
+      if (datePeriod === "oy") return isWithinRecentDays(d, 30);
+      return isWithinRecentDays(d, 1);
     });
-  }, [range]);
+  }, [datePeriod, range]);
 
   const filtered = React.useMemo(() => {
     return dateFiltered.filter((r) => matchesReceiptQuery(r, query));
@@ -212,46 +201,6 @@ export function KunlikSotuv() {
     force((n) => n + 1);
     toast.success("Chek o'chirildi");
   };
-
-  if (showNasiya) {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-card p-3">
-          <div>
-            <div className="text-sm font-semibold">Nasiya savdolar</div>
-            <div className="text-xs text-muted-foreground">
-              Kunlik sotuv ichidagi nasiya savdolar ro'yxati
-            </div>
-          </div>
-          <Button variant="outline" size="sm" onClick={() => setShowNasiya(false)}>
-            Kunlik sotuvga qaytish
-          </Button>
-        </div>
-        <div className="min-h-0 flex-1">
-          <NasiyaSavdolar />
-        </div>
-      </div>
-    );
-  }
-
-  if (showOnlineHistory) {
-    return (
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-card p-3">
-          <div>
-            <div className="text-sm font-semibold">Online savdo tarixi</div>
-            <div className="text-xs text-muted-foreground">
-              Telegram botdan kelgan zakazlar bo'yicha tarix
-            </div>
-          </div>
-          <Button variant="outline" size="sm" onClick={() => setShowOnlineHistory(false)}>
-            Kunlik sotuvga qaytish
-          </Button>
-        </div>
-        <OnlineSalesHistoryPanel />
-      </div>
-    );
-  }
 
   return (
     <div className="flex h-full flex-col">
@@ -305,166 +254,248 @@ export function KunlikSotuv() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Chek raqami, sotuvchi, nasiyachi, mahsulot yoki summa bo'yicha qidirish..."
-            className="h-10 pl-9 text-sm"
+            className="h-9 pl-9 text-sm"
           />
         </div>
         <Popover>
           <PopoverTrigger asChild>
-            <Button variant="outline" size="sm" className="gap-2">
-              <CalendarDays className="h-4 w-4" />
-              {range?.from && range?.to ? `${fmtDate(range.from)} — ${fmtDate(range.to)}` : "Bugun"}
+            <Button variant="outline" size="icon" className="relative shrink-0" aria-label="Filtr">
+              <Filter className="h-4 w-4" />
+              {(viewMode !== "oddiy" || datePeriod !== "bugun") && (
+                <span className="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-primary ring-2 ring-background" />
+              )}
             </Button>
           </PopoverTrigger>
-          <PopoverContent className="w-auto p-0" align="end">
-            <Calendar
-              mode="range"
-              selected={range}
-              onSelect={setRange}
-              numberOfMonths={2}
-              className={cn("p-3 pointer-events-auto")}
-            />
-            <div className="border-t p-2">
-              <Button
-                size="sm"
-                variant="ghost"
-                className="w-full"
-                onClick={() => setRange(undefined)}
-              >
-                Tozalash (bugun)
-              </Button>
+          <PopoverContent className="w-72 overflow-hidden p-0" align="end">
+            <div className="flex items-center gap-2 border-b bg-muted/40 px-3.5 py-2.5">
+              <Filter className="h-3.5 w-3.5 text-muted-foreground" />
+              <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Filtr
+              </span>
+            </div>
+
+            <div className="space-y-3 p-3">
+              <div>
+                <div className="mb-2 flex items-center gap-1.5 px-0.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  <ReceiptIcon className="h-3.5 w-3.5" />
+                  Chek turi
+                </div>
+                <Select
+                  value={viewMode}
+                  onValueChange={(v) => setViewMode(v as "oddiy" | "nasiya" | "online")}
+                >
+                  <SelectTrigger className="h-9 w-full text-sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="oddiy">
+                      <span className="flex items-center gap-2">
+                        <ReceiptIcon className="h-4 w-4 text-primary" />
+                        Odatiy chek
+                      </span>
+                    </SelectItem>
+                    <SelectItem value="nasiya">
+                      <span className="flex items-center gap-2">
+                        <HandCoins className="h-4 w-4 text-amber-600" />
+                        Nasiya savdolar
+                      </span>
+                    </SelectItem>
+                    <SelectItem value="online">
+                      <span className="flex items-center gap-2">
+                        <Wifi className="h-4 w-4 text-sky-600" />
+                        Online savdolar
+                      </span>
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              {viewMode === "oddiy" && (
+                <div className="-mx-3 border-t px-3 pt-3">
+                  <div className="mb-2 flex items-center gap-1.5 px-0.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                    <CalendarDays className="h-3.5 w-3.5" />
+                    Kunlar bo'yicha
+                  </div>
+                  <Select
+                    value={datePeriod}
+                    onValueChange={(v) => {
+                      const next = v as DatePeriod;
+                      setDatePeriod(next);
+                      if (next !== "custom") setRange(undefined);
+                    }}
+                  >
+                    <SelectTrigger className="h-9 w-full text-sm">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {DATE_PERIOD_OPTIONS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {option.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  {datePeriod === "custom" && (
+                    <div className="mt-2 flex justify-center rounded-lg border bg-muted/20">
+                      <Calendar
+                        mode="range"
+                        selected={range}
+                        onSelect={setRange}
+                        numberOfMonths={1}
+                        className={cn("p-2 pointer-events-auto")}
+                      />
+                    </div>
+                  )}
+
+                  {(datePeriod !== "bugun" || range) && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="mt-1.5 w-full gap-1.5 text-muted-foreground"
+                      onClick={() => {
+                        setDatePeriod("bugun");
+                        setRange(undefined);
+                      }}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      Tozalash (bugun)
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           </PopoverContent>
         </Popover>
-        <Button variant="outline" size="sm" onClick={() => setShowNasiya(true)}>
-          Nasiya savdolar
-        </Button>
         <Button
           variant="outline"
-          size="sm"
-          className="gap-2"
-          onClick={() => setShowOnlineHistory(true)}
+          size="icon"
+          title="Kassadan pul chiqarish"
+          aria-label="Kassadan pul chiqarish"
+          onClick={() => setShowWithdraw(true)}
         >
-          <Wifi className="h-4 w-4" />
-          Online savdo tarixi
+          <CircleMinus className="h-4 w-4" />
         </Button>
-        <Button
-          variant="destructive"
-          size="sm"
-          className="gap-2"
-          onClick={() => setShowCloseShift(true)}
-        >
-          <Lock className="h-4 w-4" />
-          Smenani yakunlash / Kassani yopish
-        </Button>
+        <ShiftControls onChanged={() => force((n) => n + 1)} />
       </div>
 
-      <div className="flex-1 overflow-auto">
-        <table className="w-full text-sm">
-          <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
-            <tr className="border-b text-xs uppercase tracking-wide text-muted-foreground">
-              <th className="px-3 py-2 text-left font-semibold">Sotuvchi</th>
-              <th className="px-3 py-2 text-left font-semibold">Chek raqami</th>
-              <th className="px-3 py-2 text-right font-semibold">Summa</th>
-              <th className="px-3 py-2 text-left font-semibold">Sana</th>
-              <th className="w-40 px-3 py-2 text-center font-semibold">Amallar</th>
-            </tr>
-          </thead>
-          <tbody>
-            {filtered.map((r) => (
-              <tr
-                key={r.id}
-                className="cursor-pointer border-b hover:bg-muted/40"
-                onDoubleClick={() => setEditing(r)}
-              >
-                <td className="px-3 py-2 font-medium">{r.cashier}</td>
-                <td className="px-3 py-2 font-mono text-xs">{r.id}</td>
-                <td className="px-3 py-2 text-right font-semibold tabular-nums">
-                  {formatSom(r.total)}
-                </td>
-                <td className="px-3 py-2 text-xs text-muted-foreground">
-                  {new Date(r.date).toLocaleString("uz-UZ")}
-                  {r.editedAt && (
-                    <div className="text-[10px] text-amber-600">
-                      tahrir: {new Date(r.editedAt).toLocaleString("uz-UZ")}
-                    </div>
-                  )}
-                </td>
-                <td className="px-3 py-2">
-                  <div className="flex items-center justify-center gap-1">
-                    <Button
-                      size="icon"
-                      variant="outline"
-                      className="h-8 w-8"
-                      onClick={() => setEditing(r)}
-                      aria-label="Tahrir"
-                    >
-                      <Pencil className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      size="icon"
-                      variant="outline"
-                      className="h-8 w-8"
-                      onClick={() => handlePrint(r)}
-                      aria-label="Print"
-                    >
-                      <Printer className="h-4 w-4" />
-                    </Button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          size="icon"
-                          variant="outline"
-                          className="h-8 w-6 px-0"
-                          aria-label="Chek formatini tanlash"
-                          title="Chek formati"
-                        >
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-60">
-                        <DropdownMenuLabel>Chek formati (standart)</DropdownMenuLabel>
-                        {RECEIPT_PRINT_FORMAT_OPTIONS.map((opt) => (
-                          <DropdownMenuItem
-                            key={opt.value}
-                            onSelect={() => choosePrintFormat(r, opt.value)}
+      {viewMode === "oddiy" && <PendingReceiptsPanel onChanged={() => force((n) => n + 1)} />}
+
+      {viewMode === "online" ? (
+        <OnlineSalesHistoryPanel />
+      ) : viewMode === "nasiya" ? (
+        <div className="min-h-0 flex-1">
+          <NasiyaSavdolar />
+        </div>
+      ) : (
+        <div className="flex-1 overflow-auto">
+          <table className="w-full text-sm">
+            <thead className="sticky top-0 z-10 bg-muted/80 backdrop-blur">
+              <tr className="border-b text-xs uppercase tracking-wide text-muted-foreground">
+                <th className="px-3 py-2 text-left font-semibold">Sotuvchi</th>
+                <th className="px-3 py-2 text-left font-semibold">Chek raqami</th>
+                <th className="px-3 py-2 text-right font-semibold">Summa</th>
+                <th className="px-3 py-2 text-left font-semibold">Sana</th>
+                <th className="w-40 px-3 py-2 text-center font-semibold">Amallar</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((r) => (
+                <tr
+                  key={r.id}
+                  className="cursor-pointer border-b hover:bg-muted/40"
+                  onDoubleClick={() => setEditing(r)}
+                >
+                  <td className="px-3 py-2 font-medium">{r.sellerName ?? r.cashier}</td>
+                  <td className="px-3 py-2 font-mono text-xs">{r.id}</td>
+                  <td className="px-3 py-2 text-right font-semibold tabular-nums">
+                    {formatSom(r.total)}
+                  </td>
+                  <td className="px-3 py-2 text-xs text-muted-foreground">
+                    {new Date(r.date).toLocaleString("uz-UZ")}
+                    {r.editedAt && (
+                      <div className="text-[10px] text-amber-600">
+                        tahrir: {new Date(r.editedAt).toLocaleString("uz-UZ")}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-3 py-2">
+                    <div className="flex items-center justify-center gap-1">
+                      <Button
+                        size="icon"
+                        variant="outline"
+                        className="h-8 w-8"
+                        onClick={() => setEditing(r)}
+                        aria-label="Tahrir"
+                      >
+                        <Pencil className="h-4 w-4" />
+                      </Button>
+                      <Button
+                        size="icon"
+                        variant="outline"
+                        className="h-8 w-8"
+                        onClick={() => handlePrint(r)}
+                        aria-label="Print"
+                      >
+                        <Printer className="h-4 w-4" />
+                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            size="icon"
+                            variant="outline"
+                            className="h-8 w-6 px-0"
+                            aria-label="Chek formatini tanlash"
+                            title="Chek formati"
                           >
-                            <Check
-                              className={cn(
-                                "mr-2 h-3.5 w-3.5",
-                                printFormat === opt.value ? "opacity-100" : "opacity-0",
-                              )}
-                            />
-                            <div>
-                              <div className="text-sm font-medium">{opt.label}</div>
-                              <div className="text-[11px] text-muted-foreground">{opt.hint}</div>
-                            </div>
-                          </DropdownMenuItem>
-                        ))}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <Button
-                      size="icon"
-                      variant="outline"
-                      className="h-8 w-8 text-destructive hover:text-destructive"
-                      onClick={() => setDeleting(r)}
-                      aria-label="O'chirish"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-            {filtered.length === 0 && (
-              <tr>
-                <td colSpan={5} className="px-4 py-10 text-center text-sm text-muted-foreground">
-                  Cheklar topilmadi
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-60">
+                          <DropdownMenuLabel>Chek formati (standart)</DropdownMenuLabel>
+                          {RECEIPT_PRINT_FORMAT_OPTIONS.map((opt) => (
+                            <DropdownMenuItem
+                              key={opt.value}
+                              onSelect={() => choosePrintFormat(r, opt.value)}
+                            >
+                              <Check
+                                className={cn(
+                                  "mr-2 h-3.5 w-3.5",
+                                  printFormat === opt.value ? "opacity-100" : "opacity-0",
+                                )}
+                              />
+                              <div>
+                                <div className="text-sm font-medium">{opt.label}</div>
+                                <div className="text-[11px] text-muted-foreground">{opt.hint}</div>
+                              </div>
+                            </DropdownMenuItem>
+                          ))}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                      <Button
+                        size="icon"
+                        variant="outline"
+                        className="h-8 w-8 text-destructive hover:text-destructive"
+                        onClick={() => setDeleting(r)}
+                        aria-label="O'chirish"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {filtered.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-sm text-muted-foreground">
+                    Cheklar topilmadi
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       <EditReceiptDialog
         receipt={editing}
@@ -474,7 +505,19 @@ export function KunlikSotuv() {
         }}
       />
 
-      <CloseShiftDialog open={showCloseShift} onOpenChange={setShowCloseShift} />
+      <Dialog open={showWithdraw} onOpenChange={setShowWithdraw}>
+        <DialogContent className="flex max-h-[85dvh] max-w-4xl flex-col overflow-hidden p-0">
+          <DialogHeader className="border-b px-4 py-3">
+            <DialogTitle className="flex items-center gap-2">
+              <CircleMinus className="h-5 w-5 text-primary" />
+              Kassadan pul chiqarish
+            </DialogTitle>
+          </DialogHeader>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            <KassadanPulChiqarish />
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
         <AlertDialogContent>
@@ -490,448 +533,6 @@ export function KunlikSotuv() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
-  );
-}
-
-const CLOSE_DIFF_EPSILON = 0.5;
-
-function diffRowTone(diff: number) {
-  if (diff < -CLOSE_DIFF_EPSILON) return "bg-destructive/5";
-  if (diff > CLOSE_DIFF_EPSILON) return "bg-amber-500/10";
-  return "bg-emerald-500/5";
-}
-
-function diffTextTone(diff: number) {
-  if (diff < -CLOSE_DIFF_EPSILON) return "text-destructive";
-  if (diff > CLOSE_DIFF_EPSILON) return "text-amber-600";
-  return "text-emerald-600";
-}
-
-const CLOSE_CURRENCY_OPTIONS = ["USD", "EUR", "RUB"] as const;
-
-type CurrencyRow = { code: string; amount: string };
-
-function nextCurrencyCode(used: string[]) {
-  return CLOSE_CURRENCY_OPTIONS.find((c) => !used.includes(c)) ?? CLOSE_CURRENCY_OPTIONS[0];
-}
-
-function CloseShiftDialog({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  const { settings } = useApp();
-
-  const currentDevice = settings.devices.find((d) => d.id === settings.currentDeviceId);
-  const myKassaId = resolveKassaId(currentDevice?.kassaId);
-  const myKassa = MOCK_KASSALAR.find((k) => k.id === myKassaId);
-  const asosiy = MOCK_KASSALAR.find((k) => k.kind === "asosiy");
-
-  const isToday = (d: string) =>
-    isSameDay(new Date(d), new Date("2026-05-07")) || isSameDay(new Date(d), new Date());
-
-  // Faqat shu kassaga tegishli, bugungi cheklar — har bir kassa o'z smenasini mustaqil yopadi.
-  const myReceipts = React.useMemo(
-    () => MOCK_RECEIPTS.filter((r) => r.kassaId === myKassaId && isToday(r.date)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [myKassaId, open],
-  );
-  const dashboard = React.useMemo(() => buildDashboard(myReceipts), [myReceipts]);
-
-  const [actualCash, setActualCash] = React.useState("");
-  const [currencyRows, setCurrencyRows] = React.useState<CurrencyRow[]>([]);
-  const [leftover, setLeftover] = React.useState("");
-  const [note, setNote] = React.useState("");
-  const [code, setCode] = React.useState("");
-
-  const canEditLeftover = !!myKassa?.allowSelfLeftover;
-
-  // Dialog ochilganda tizim bo'yicha kutilgan summalarni boshlang'ich qiymat sifatida qo'yamiz —
-  // kassir shu yerdan boshlab qo'lda sanagan haqiqiy summaga tuzatadi. Savdo bo'lmagan
-  // valyutani ham kassir istalgancha qo'shib, sanab kirita oladi.
-  React.useEffect(() => {
-    if (!open) return;
-    const codes = Object.keys(dashboard.currenciesByCode);
-    setActualCash(dashboard.cash ? String(Math.round(dashboard.cash)) : "");
-    setCurrencyRows(
-      codes.length > 0
-        ? codes.map((code) => ({
-            code,
-            amount: String(Math.round(dashboard.currenciesByCode[code] ?? 0)),
-          }))
-        : [],
-    );
-    setLeftover(String(Math.round(myKassa?.defaultLeftover ?? 0)));
-    setNote("");
-    setCode("");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
-  const cashDiff = (parseFloat(actualCash) || 0) - dashboard.cash;
-
-  const currencyDiffs = currencyRows.map((row, idx) => {
-    const expectedNative = dashboard.currenciesByCode[row.code] ?? 0;
-    const actualNative = parseFloat(row.amount) || 0;
-    const expectedSom = dashboard.currencySomByCode[row.code] ?? 0;
-    const rate = expectedNative > 0 ? expectedSom / expectedNative : 0;
-    const diffNative = actualNative - expectedNative;
-    return {
-      idx,
-      code: row.code,
-      expectedNative,
-      actualNative,
-      diffNative,
-      diffSom: diffNative * rate,
-    };
-  });
-
-  const totalDiff = cashDiff + currencyDiffs.reduce((s, d) => s + d.diffSom, 0);
-  const balanced = Math.abs(totalDiff) < CLOSE_DIFF_EPSILON;
-  const isShortage = totalDiff < -CLOSE_DIFF_EPSILON;
-  const isSurplus = totalDiff > CLOSE_DIFF_EPSILON;
-
-  // Kassir qo'lda sanagan naqd + valyuta — somga o'girilgan jami. Shundan qoldiq
-  // ayirilgandan keyingi qismi asosiy kassaga o'tkaziladi.
-  const countedCurrencySom = currencyDiffs.reduce((s, d) => {
-    const expectedSom = dashboard.currencySomByCode[d.code] ?? 0;
-    const rate = d.expectedNative > 0 ? expectedSom / d.expectedNative : 0;
-    return s + d.actualNative * rate;
-  }, 0);
-  const countedTotal = (parseFloat(actualCash) || 0) + countedCurrencySom;
-  const leftoverAmount = parseFloat(leftover) || 0;
-  const transferAmount = Math.max(0, Math.round(countedTotal - leftoverAmount));
-
-  const reset = () => {
-    setActualCash("");
-    setCurrencyRows([]);
-    setLeftover("");
-    setNote("");
-    setCode("");
-  };
-
-  const addCurrencyRow = () => {
-    setCurrencyRows((prev) => [
-      ...prev,
-      { code: nextCurrencyCode(prev.map((r) => r.code)), amount: "" },
-    ]);
-  };
-  const removeCurrencyRow = (idx: number) => {
-    setCurrencyRows((prev) => prev.filter((_, i) => i !== idx));
-  };
-  const updateCurrencyRow = (idx: number, patch: Partial<CurrencyRow>) => {
-    setCurrencyRows((prev) => prev.map((r, i) => (i === idx ? { ...r, ...patch } : r)));
-  };
-
-  const close = () => {
-    if (!code.trim()) {
-      toast.error("Tasdiqlash kodini kiriting");
-      return;
-    }
-    if (!balanced && !note.trim()) {
-      toast.error("Kamomat/ortiqcha sababini izohga yozing");
-      return;
-    }
-
-    const expenses = MOCK_WITHDRAWALS.filter(
-      (w) => w.kassaId === myKassaId && isToday(w.date),
-    ).reduce(
-      (s, w) => s + w.cash + w.cardAmount + w.currencies.reduce((cs, c) => cs + c.amount, 0),
-      0,
-    );
-
-    const cashClose: CashClose = {
-      id: `KY-${Date.now()}`,
-      date: new Date().toISOString(),
-      cashier: settings.username,
-      kassaId: myKassaId,
-      cash: parseFloat(actualCash) || 0,
-      cards: Object.entries(dashboard.cardsByType).map(([type, amount]) => ({ type, amount })),
-      currencies: currencyRows.map((r) => ({ code: r.code, amount: parseFloat(r.amount) || 0 })),
-      shortage: isShortage ? Math.abs(totalDiff) : 0,
-      leftInRegister: leftoverAmount,
-      expenses,
-      totalSales: dashboard.total,
-      note: !balanced ? note.trim() : undefined,
-    };
-    MOCK_CASH_CLOSES.push(cashClose);
-
-    // Qoldiqdan tashqari summa avtomatik, tasdiqlovsiz asosiy kassaga o'tadi.
-    if (transferAmount > 0 && myKassaId && asosiy) {
-      const now = new Date().toISOString();
-      const txId = `KT-${Date.now()}`;
-      MOCK_KASSA_TRANSACTIONS.push({
-        id: `${txId}-out`,
-        kassaId: myKassaId,
-        date: now,
-        type: "chiqim",
-        amount: transferAmount,
-        note: "Smena yopilishi — asosiy kassaga o'tkazma",
-        cashier: settings.username,
-        counterpartKassaId: asosiy.id,
-        counterpartKassaName: asosiy.name,
-      });
-      MOCK_KASSA_TRANSACTIONS.push({
-        id: `${txId}-in`,
-        kassaId: asosiy.id,
-        date: now,
-        type: "kirim",
-        amount: transferAmount,
-        note: `${myKassa?.name ?? ""} smenasi yopildi`,
-        cashier: settings.username,
-        counterpartKassaId: myKassaId,
-        counterpartKassaName: myKassa?.name,
-      });
-    }
-
-    toast.success("Kassa muvaffaqiyatli yopildi");
-    reset();
-    onOpenChange(false);
-  };
-
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(o) => {
-        if (!o) reset();
-        onOpenChange(o);
-      }}
-    >
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>
-            Smenani yakunlash / Kassani yopish
-            {myKassa && (
-              <span className="ml-1 font-normal text-muted-foreground">— {myKassa.name}</span>
-            )}
-          </DialogTitle>
-        </DialogHeader>
-
-        <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
-          <div className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            Jami tushum
-          </div>
-          <div className="mt-1 text-xl font-bold tabular-nums text-primary">
-            {formatSom(dashboard.total)}
-          </div>
-        </div>
-
-        {/* O'zgarmaydigan, elektron to'lovlar — tizim avtomatik hisoblaydi */}
-        <div className="grid grid-cols-3 gap-2">
-          <SummaryRow label="Karta" value={formatSom(dashboard.card)} />
-          <SummaryRow label="Bank o'tkazmasi" value={formatSom(dashboard.transfer)} />
-          <SummaryRow label="Hamyon (Click/Payme)" value={formatSom(dashboard.wallet)} />
-        </div>
-
-        {/* Qo'lda sanaladigan — naqd va valyuta, Sanoq (reviziya) jadvali uslubida */}
-        <div className="overflow-hidden rounded-lg border">
-          <table className="w-full text-sm">
-            <thead className="bg-muted/60">
-              <tr className="text-xs uppercase text-muted-foreground">
-                <th className="px-3 py-2 text-left">Naqd / Valyuta</th>
-                <th className="px-3 py-2 text-right">Tizimda</th>
-                <th className="px-3 py-2 text-center">Haqiqatda (qo'lda sanang)</th>
-                <th className="px-3 py-2 text-right">Farq</th>
-                <th className="w-8"></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr className={cn("border-t", diffRowTone(cashDiff))}>
-                <td className="px-3 py-2 font-medium">Naqd pul (so'm)</td>
-                <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
-                  {formatSom(dashboard.cash)}
-                </td>
-                <td className="px-3 py-2">
-                  <Input
-                    type="number"
-                    value={actualCash}
-                    onChange={(e) => setActualCash(e.target.value)}
-                    placeholder="0"
-                    className="mx-auto h-8 w-32 text-center font-semibold"
-                  />
-                </td>
-                <td
-                  className={cn(
-                    "px-3 py-2 text-right font-semibold tabular-nums",
-                    diffTextTone(cashDiff),
-                  )}
-                >
-                  {Math.abs(cashDiff) < CLOSE_DIFF_EPSILON
-                    ? "—"
-                    : `${cashDiff > 0 ? "+" : "−"}${formatSom(Math.abs(cashDiff))}`}
-                </td>
-                <td></td>
-              </tr>
-              {currencyDiffs.map((d) => (
-                <tr key={d.idx} className={cn("border-t", diffRowTone(d.diffNative))}>
-                  <td className="px-3 py-2 font-medium">
-                    <Select
-                      value={d.code}
-                      onValueChange={(v) => updateCurrencyRow(d.idx, { code: v })}
-                    >
-                      <SelectTrigger className="h-8 w-24">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {CLOSE_CURRENCY_OPTIONS.map((c) => (
-                          <SelectItem key={c} value={c}>
-                            {c}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </td>
-                  <td className="px-3 py-2 text-right tabular-nums text-muted-foreground">
-                    {Math.round(d.expectedNative).toLocaleString("uz-UZ")}
-                  </td>
-                  <td className="px-3 py-2">
-                    <Input
-                      type="number"
-                      value={currencyRows[d.idx]?.amount ?? ""}
-                      onChange={(e) => updateCurrencyRow(d.idx, { amount: e.target.value })}
-                      placeholder="0"
-                      className="mx-auto h-8 w-32 text-center"
-                    />
-                  </td>
-                  <td
-                    className={cn(
-                      "px-3 py-2 text-right font-semibold tabular-nums",
-                      diffTextTone(d.diffNative),
-                    )}
-                  >
-                    {Math.abs(d.diffNative) < CLOSE_DIFF_EPSILON
-                      ? "—"
-                      : `${d.diffNative > 0 ? "+" : "−"}${Math.round(Math.abs(d.diffNative)).toLocaleString("uz-UZ")}`}
-                  </td>
-                  <td className="px-1 py-2">
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      className="h-7 w-7 text-destructive"
-                      onClick={() => removeCurrencyRow(d.idx)}
-                    >
-                      <Minus className="h-3.5 w-3.5" />
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <div className="border-t bg-muted/20 p-2">
-            <Button size="sm" variant="outline" className="gap-1" onClick={addCurrencyRow}>
-              <Plus className="h-3.5 w-3.5" />
-              Valyuta qo'shish
-            </Button>
-          </div>
-        </div>
-
-        {/* Farq / kamomat — avtomatik hisoblanadi */}
-        <div
-          className={cn(
-            "rounded-lg border p-2.5 transition-colors",
-            isShortage ? "border-destructive/40 bg-destructive/5" : "",
-            isSurplus ? "border-amber-500/40 bg-amber-500/5" : "",
-            balanced ? "bg-card" : "",
-          )}
-        >
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 text-muted-foreground" />
-              <Label className="text-sm font-semibold">
-                {isShortage
-                  ? "Kamomat (tizim bilan farq)"
-                  : isSurplus
-                    ? "Ortiqcha (tizim bilan farq)"
-                    : "Farq (tizim bilan)"}
-              </Label>
-            </div>
-            <div
-              className={cn(
-                "text-base font-bold tabular-nums",
-                isShortage ? "text-destructive" : "",
-                isSurplus ? "text-amber-600" : "",
-                balanced ? "text-success" : "",
-              )}
-            >
-              {balanced ? "0" : `${isSurplus ? "+" : "−"}${formatSom(Math.abs(totalDiff))}`}
-            </div>
-          </div>
-          {!balanced && (
-            <Textarea
-              className="mt-2"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder={
-                isShortage
-                  ? "Kamomat sababini yozing (masalan: mijozga qaytim kam berilgan)..."
-                  : "Ortiqcha summa sababini yozing..."
-              }
-              rows={2}
-            />
-          )}
-        </div>
-
-        <div className="rounded-lg border bg-card p-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <Label className="text-sm font-semibold">Kassada qoldiriladigan summa</Label>
-            {!canEditLeftover && (
-              <span className="text-xs text-muted-foreground">
-                Admin belgilagan — o'zgartirib bo'lmaydi
-              </span>
-            )}
-          </div>
-          <Input
-            type="number"
-            value={leftover}
-            onChange={(e) => canEditLeftover && setLeftover(e.target.value)}
-            disabled={!canEditLeftover}
-            placeholder="0"
-            className="mt-2 h-9"
-          />
-          <div className="mt-2 flex items-center justify-between text-xs text-muted-foreground">
-            <span>Asosiy kassaga avtomatik o'tkaziladi</span>
-            <span className="font-semibold text-foreground">{formatSom(transferAmount)}</span>
-          </div>
-        </div>
-
-        <div className="rounded-lg border bg-card p-2.5">
-          <div className="mb-1.5 flex items-center gap-2">
-            <Lock className="h-4 w-4 text-muted-foreground" />
-            <Label className="text-sm font-semibold">Tasdiqlash kod</Label>
-          </div>
-          <div className="flex gap-2">
-            <Input
-              type="password"
-              value={code}
-              onChange={(e) => setCode(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && close()}
-              placeholder="••••"
-              className="h-9 flex-1"
-            />
-          </div>
-        </div>
-
-        <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
-            Bekor
-          </Button>
-          <Button onClick={close} className="gap-2">
-            <Send className="h-4 w-4" />
-            Kassani yopish
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function SummaryRow({ label, value }: { label: string; value: string }) {
-  return (
-    <div className="rounded-lg border bg-card p-2.5">
-      <div className="text-[11px] text-muted-foreground">{label}</div>
-      <div className="mt-0.5 text-sm font-bold tabular-nums">{value}</div>
     </div>
   );
 }
@@ -1068,9 +669,11 @@ function DashboardCard({
 function EditReceiptDialog({ receipt, onClose }: { receipt: Receipt | null; onClose: () => void }) {
   const { settings } = useApp();
   const [items, setItems] = React.useState(receipt?.items ?? []);
+  const [cashier, setCashier] = React.useState(receipt?.cashier ?? "");
 
   React.useEffect(() => {
     setItems(receipt?.items ? receipt.items.map((it) => ({ ...it })) : []);
+    setCashier(receipt?.cashier ?? "");
   }, [receipt]);
 
   if (!receipt) return null;
@@ -1103,6 +706,20 @@ function EditReceiptDialog({ receipt, onClose }: { receipt: Receipt | null; onCl
         }
       });
 
+      const trimmedCashier = cashier.trim();
+      if (trimmedCashier && trimmedCashier !== r.cashier) {
+        changes.push({
+          field: "cashier",
+          label: "Sotuvchi",
+          oldValue: r.cashier,
+          newValue: trimmedCashier,
+        });
+        const matchedEmployee = MOCK_EMPLOYEES.find((e) => e.name === trimmedCashier);
+        r.cashier = trimmedCashier;
+        r.employeeId = matchedEmployee?.id ?? r.employeeId;
+        r.employeeName = matchedEmployee?.name ?? trimmedCashier;
+      }
+
       r.items = items.filter((it) => it.qty > 0);
       r.subtotal = r.items.reduce((s, it) => s + it.price * it.qty, 0);
       r.total = Math.max(0, r.subtotal - r.discount);
@@ -1129,6 +746,31 @@ function EditReceiptDialog({ receipt, onClose }: { receipt: Receipt | null; onCl
         <DialogHeader>
           <DialogTitle>Chek tahrirlash — {receipt.id}</DialogTitle>
         </DialogHeader>
+
+        <div className="space-y-1.5">
+          <Label>Kassir (to'lovni qabul qilgan)</Label>
+          <Select
+            value={MOCK_EMPLOYEES.some((e) => e.name === cashier) ? cashier : "__custom__"}
+            onValueChange={(v) => {
+              if (v !== "__custom__") setCashier(v);
+            }}
+          >
+            <SelectTrigger className="h-9 w-full text-sm">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {!MOCK_EMPLOYEES.some((e) => e.name === cashier) && cashier && (
+                <SelectItem value="__custom__">{cashier}</SelectItem>
+              )}
+              {MOCK_EMPLOYEES.map((e) => (
+                <SelectItem key={e.id} value={e.name}>
+                  {e.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
         <div className="max-h-[400px] overflow-auto rounded-md border">
           <table className="w-full text-sm">
             <thead className="bg-muted/60">

@@ -561,7 +561,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   productCategories: [],
   expenseCategories: [
     { id: "ec-1", name: "Tushlik" },
-    { id: "ec-2", name: "Oylik" },
     { id: "ec-3", name: "Avans" },
     { id: "ec-4", name: "Premya" },
     { id: "ec-5", name: "Remont" },

@@ -36,16 +36,16 @@ import {
 } from "lucide-react";
 import {
   MOCK_WITHDRAWALS,
-  MOCK_SUPPLIER_REPORTS,
   MOCK_EMPLOYEES,
+  MOCK_KASSALAR,
   formatSom,
   resolveKassaId,
+  kassaWithdrawnToday,
   type Currency,
   type CashWithdrawal,
   type Employee,
 } from "@/lib/mock-data";
 import { useApp } from "@/lib/app-context";
-import { dispatchReceiptMessage } from "@/lib/data-actions";
 import { toast } from "sonner";
 
 const CURRENCIES: Currency[] = ["USD", "EUR", "RUB"];
@@ -58,7 +58,6 @@ export function KassadanPulChiqarish() {
     [settings.expenseCategories],
   );
   const [category, setCategory] = React.useState<string>(categories[0] ?? "Boshqa");
-  const [newCat, setNewCat] = React.useState("");
   const [categoryOpen, setCategoryOpen] = React.useState(false);
   const [cash, setCash] = React.useState("");
   const [cards, setCards] = React.useState<{ type: string; amount: string }[]>([
@@ -68,13 +67,11 @@ export function KassadanPulChiqarish() {
     { code: "USD", amount: "" },
   ]);
   const [note, setNote] = React.useState("");
-  const [supplierId, setSupplierId] = React.useState("");
   const [employeeQuery, setEmployeeQuery] = React.useState("");
   const [employeeId, setEmployeeId] = React.useState("");
   const [employeeHistoryOpen, setEmployeeHistoryOpen] = React.useState(false);
   const optionScrollRef = React.useRef<HTMLDivElement | null>(null);
 
-  const isSupplierCategory = category.toLowerCase().includes("yetkazib");
   const isEmployeeCategory = isEmployeeExpenseCategory(category);
   const selectedEmployee = React.useMemo(
     () => MOCK_EMPLOYEES.find((employee) => employee.id === employeeId) ?? null,
@@ -91,29 +88,6 @@ export function KassadanPulChiqarish() {
       : MOCK_EMPLOYEES;
     return rows.slice(0, 6);
   }, [employeeQuery]);
-  const agents = React.useMemo(() => {
-    const map = new Map<
-      string,
-      { id: string; name: string; phone?: string; botEnabled: boolean; remainingDebt: number }
-    >();
-    MOCK_SUPPLIER_REPORTS.forEach((row) => {
-      if (!row.supplierId) return;
-      const old = map.get(row.supplierId);
-      map.set(row.supplierId, {
-        id: row.supplierId,
-        name: row.supplierName || "Nomsiz yetkazib beruvchi",
-        phone: row.supplierPhone,
-        botEnabled: (old?.botEnabled ?? false) || Boolean(row.botEnabled),
-        remainingDebt: (old?.remainingDebt ?? 0) + (row.remainingDebt || 0),
-      });
-    });
-    return Array.from(map.values());
-  }, []);
-  const selectedSupplier = React.useMemo(
-    () => agents.find((agent) => agent.id === supplierId) ?? null,
-    [supplierId, agents],
-  );
-
   React.useEffect(() => {
     if (!categories.includes(category) && categories.length > 0) setCategory(categories[0]);
   }, [categories, category]);
@@ -135,22 +109,6 @@ export function KassadanPulChiqarish() {
     rows.reduce((s, row) => s + (parseFloat(row.amount) || 0), 0);
   const total = (parseFloat(cash) || 0) + sum(cards) + sum(currs);
 
-  const addCategory = () => {
-    const v = newCat.trim();
-    if (!v) return;
-    if (!categories.map((c) => c.toLowerCase()).includes(v.toLowerCase())) {
-      updateSettings({
-        expenseCategories: [
-          ...settings.expenseCategories,
-          { id: `ec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name: v },
-        ],
-      });
-      setCategory(v);
-      toast.success(t("saved"));
-    }
-    setNewCat("");
-  };
-
   const deleteCategory = (value: string) => {
     const next = settings.expenseCategories.filter((c) => c.name !== value);
     updateSettings({ expenseCategories: next });
@@ -163,48 +121,48 @@ export function KassadanPulChiqarish() {
       toast.error("Summa kiriting");
       return;
     }
-    if (isSupplierCategory && !supplierId.trim()) {
-      toast.error("Yetkazib beruvchi tanlash shart");
-      return;
-    }
     if (isEmployeeCategory && !selectedEmployee) {
       toast.error("Xodim tanlash shart");
       return;
     }
     const currentDevice = settings.devices.find((d) => d.id === settings.currentDeviceId);
+    const kassaId = resolveKassaId(currentDevice?.kassaId);
+    const kassa = MOCK_KASSALAR.find((k) => k.id === kassaId);
+    if (kassa?.canWithdraw === false) {
+      toast.error("Bu kassadan harajat qilish taqiqlangan", {
+        description: "Admin bu kassa uchun chiqim huquqini yopib qo'ygan",
+      });
+      return;
+    }
+    if (kassa?.maxWithdrawPerDay) {
+      const usedToday = kassaId ? kassaWithdrawnToday(kassaId) : 0;
+      const remaining = kassa.maxWithdrawPerDay - usedToday;
+      if (total > remaining) {
+        toast.error("Kunlik chiqim limiti oshib ketadi", {
+          description: `Qolgan limit: ${formatSom(Math.max(0, remaining))}`,
+        });
+        return;
+      }
+    }
     const w: CashWithdrawal = {
       id: `WD-${Date.now()}`,
       date: new Date().toISOString(),
       cashier: "Joriy foydalanuvchi",
       category,
-      kassaId: resolveKassaId(currentDevice?.kassaId),
+      kassaId,
       cash: parseFloat(cash) || 0,
       cardAmount: sum(cards),
       currencies: currs.map((c) => ({ code: c.code, amount: parseFloat(c.amount) || 0 })),
       note,
-      supplierId: isSupplierCategory ? supplierId.trim() : undefined,
       employeeId: isEmployeeCategory ? selectedEmployee?.id : undefined,
       employeeName: isEmployeeCategory ? selectedEmployee?.name : undefined,
     };
     MOCK_WITHDRAWALS.push(w);
-    if (isSupplierCategory && selectedSupplier?.botEnabled) {
-      dispatchReceiptMessage({
-        recipientCategory: "yetkazib_beruvchi",
-        recipientId: selectedSupplier.id,
-        recipientName: selectedSupplier.name,
-        phone: selectedSupplier.phone,
-        receiptId: w.id,
-        title: "Yetkazib beruvchiga to'lov",
-        total,
-        note: `Yetkazib beruvchi kodi: ${selectedSupplier.id}${note.trim() ? ` · ${note.trim()}` : ""}`,
-      });
-    }
     toast.success("Pul chiqarildi", { description: `${category}: ${formatSom(total)}` });
     setCash("");
     setCards([{ type: "Humo", amount: "" }]);
     setCurrs([{ code: "USD", amount: "" }]);
     setNote("");
-    setSupplierId("");
     setEmployeeId("");
     setEmployeeQuery("");
   };
@@ -244,7 +202,6 @@ export function KassadanPulChiqarish() {
                           className="min-w-0 flex-1 truncate text-left text-sm font-medium"
                           onClick={() => {
                             setCategory(c);
-                            if (!c.toLowerCase().includes("yetkazib")) setSupplierId("");
                             if (!isEmployeeExpenseCategory(c)) {
                               setEmployeeId("");
                               setEmployeeQuery("");
@@ -272,44 +229,6 @@ export function KassadanPulChiqarish() {
                   </div>
                 </PopoverContent>
               </Popover>
-              {isSupplierCategory && (
-                <div className="mt-3 rounded-lg border border-primary/20 bg-primary/5 p-3">
-                  <Label className="mb-1.5 block text-xs font-semibold">
-                    Yetkazib beruvchi tanlang *
-                  </Label>
-                  <Select value={supplierId} onValueChange={setSupplierId}>
-                    <SelectTrigger className="bg-background">
-                      <SelectValue placeholder="Yetkazib beruvchini ro'yxatdan tanlang" />
-                    </SelectTrigger>
-                    <SelectContent className="max-h-72">
-                      {agents.map((agent) => (
-                        <SelectItem key={agent.id} value={agent.id}>
-                          <div className="flex flex-col py-0.5">
-                            <span className="font-semibold">
-                              {agent.id} — {agent.name}
-                            </span>
-                            <span className="text-xs text-muted-foreground">
-                              {agent.phone || "Raqam yo'q"} · Qolgan qarz:{" "}
-                              {formatSom(agent.remainingDebt)}
-                            </span>
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  {agents.length === 0 ? (
-                    <div className="mt-2 text-[11px] text-destructive">
-                      Hali yetkazib beruvchi qo'shilmagan. Yetkazib beruvchilar Tovar qo'shishdagi
-                      “Qayerdan keldi” bo'limidan yaratiladi.
-                    </div>
-                  ) : (
-                    <div className="mt-2 text-[11px] text-muted-foreground">
-                      Yetkazib beruvchi ID qo'lda yozilmaydi — bazadagi yetkazib beruvchilar
-                      ro'yxatidan tanlanadi.
-                    </div>
-                  )}
-                </div>
-              )}
               {isEmployeeCategory && (
                 <div className="mt-3 rounded-lg border border-primary/20 bg-primary/5 p-3">
                   <div className="mb-2 flex items-center gap-2">
@@ -377,19 +296,6 @@ export function KassadanPulChiqarish() {
                   )}
                 </div>
               )}
-              {/* Yangi kategoriya */}
-              <div className="mt-3 flex gap-2 border-t pt-3">
-                <Input
-                  placeholder="Yangi kategoriya qo'shish..."
-                  value={newCat}
-                  onChange={(e) => setNewCat(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && addCategory()}
-                  className="flex-1"
-                />
-                <Button variant="outline" onClick={addCategory} className="gap-1.5">
-                  <Plus className="h-4 w-4" /> Qo'shish
-                </Button>
-              </div>
             </div>
 
             {/* Naqd + Kartalar */}
@@ -723,7 +629,6 @@ function EmployeeHistoryDialog({
 function isEmployeeExpenseCategory(category: string) {
   const value = category.toLowerCase();
   return (
-    value.includes("oylik") ||
     value.includes("avans") ||
     value.includes("premya") ||
     value.includes("bonus") ||
